@@ -2,12 +2,9 @@
 resolver = "2"
 members = [
     "crates/common",
-    "crates/capture",
-    "crates/perception",
-    "crates/events",
-    "crates/encoder",
-    "crates/receiver-sim",
-    "crates/tactile-link",
+    "crates/collection",
+    "crates/analysis",
+    "crates/response",
     "crates/app",
 ]
 

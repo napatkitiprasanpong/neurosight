@@ -1,65 +1,76 @@
-//! NeuroSight: watch the webcam and describe what is happening in text.
+//! NeuroSight: watch the webcam, work out what is happening, respond.
+//!
+//! The program is three parts in a row:
+//!
+//!   1. Collection (`neurosight-collection`): camera, body pose, face expression, and the
+//!      near / far view switch. Produces an `Observation` for every frame.
+//!   2. Analysis (`neurosight-analysis`): turns observations into events (waving, nodding,
+//!      shaking, smile, frown, neutral, where a person is and how far).
+//!   3. Response (`neurosight-response`): turns events into stimulation patterns and plays them
+//!      on a SIMULATED receiver (later: the FPGA vibration grid). Nothing is sent to any device.
 //!
 //! Usage:
-//!   neurosight [--camera N] [--camera-off] [--model PATH] [--motion] [--no-stim]
-//!              [--log FILE] [--no-window] [--mirror] [--debug]
+//!   neurosight [--camera N] [--camera-off] [--model PATH] [--expression-model PATH]
+//!              [--motion] [--view auto|near|far] [--no-stim] [--log FILE] [--no-window]
+//!              [--mirror] [--debug] [--sim HOST:PORT]
 //!
-//!   --camera N     camera number (default 0)
-//!   --camera-off   start with the camera turned off (turn it on in the window)
-//!   --model PATH   MoveNet ONNX model (default: look in the models folder)
-//!   --motion       start in motion-only mode instead of pose mode
-//!   --no-stim      start with the simulated stimulation turned off
-//!   --log FILE     append every stimulation pattern to FILE as one line of JSON
-//!   --no-window    console only: no window and no buttons
-//!   --mirror       start with the camera picture flipped like a mirror (the text still uses
-//!                  the camera's own left and right)
-//!   --debug        print numbers twice a second, for tuning thresholds
+//!   --camera N               camera number (default 0)
+//!   --camera-off             start with the camera turned off (turn it on in the window)
+//!   --model PATH             MoveNet ONNX model (default: look in the models folder)
+//!   --expression-model PATH  FER+ ONNX model for smile / frown / neutral (default: look in models)
+//!   --motion                 start in motion-only mode instead of pose mode
+//!   --view auto|near|far     auto (default) switches by distance; near / far lock the view
+//!   --no-stim                start with the simulated stimulation turned off
+//!   --log FILE               append every stimulation pattern to FILE as one line of JSON
+//!   --no-window              console only: no window and no buttons
+//!   --mirror                 flip the camera picture like a mirror (the text still uses the
+//!                            camera's own left and right)
+//!   --debug                  print numbers twice a second, for tuning thresholds
+//!   --sim HOST:PORT          send angle, distance and gesture to the FreeCAD simulator
+//!                            (one JSON line per camera frame over UDP), e.g. 127.0.0.1:5005
 //!
-//! The window has the camera picture on the left (with the detected body points, the latest
-//! event and the simulated flash of light) and a control panel on the right with buttons for
-//! camera on/off, mode (pose / motion only), stimulation and mirror. Keys: C camera, P pose,
-//! M motion, S stim, R mirror, Esc quit.
+//! Keys: C camera, P pose, M motion, S stim, R mirror, V view (auto / near / far), Esc quit.
 //!
-//! Pose mode (needs the model) reports: someone appeared / left, waving, reaching out a
-//! hand, turning the head left or right, looking up or down, nodding and shaking the head.
+//! Near view (a person closer than about 1.5 m): appeared / left, waving, nodding, shaking the
+//! head, looking around, handshake offer, smile / frown / neutral.
+//! Far view: only people who look at the user count; reports appeared / left, waving, and where
+//! the person is (angle) and how far away.
 //! Motion-only mode (no model) can only report still / moving / waving.
-//!
-//! Every event is also turned into an abstract stimulation pattern and played on a
-//! SIMULATED receiver (the flashes of light a person would see). This is simulation only:
-//! nothing is sent to any device.
 
-use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{Duration, Instant};
 
-use neurosight_capture::{Captured, WebcamSource};
-use neurosight_common::{Event, Pose};
-use neurosight_events::{Config, MotionAnalyzer, PoseAnalyzer, PoseConfig};
-use neurosight_perception::{PoseEstimator, LIGHTNING_INPUT_SIZE};
+use neurosight_analysis::{Analyzer, AnalyzerConfig};
+use neurosight_collection::{Captured, Collector, ViewConfig, WebcamSource, LIGHTNING_INPUT_SIZE};
+use neurosight_common::{bearing_phrase, Event, Expression, Pose, Subject, ViewMode};
+use neurosight_response::stim::Stimulation;
 
+mod bridge;
 mod preview;
-mod stim;
 mod ui;
+use bridge::Bridge;
 use preview::{Flash, Overlay, Preview};
-use stim::Stimulation;
-use ui::{ModeChoice, UiAction, UiState};
+use ui::{ModeChoice, UiAction, UiState, ViewChoice};
 
 const GRAY_W: usize = 80;
 const GRAY_H: usize = 60;
 /// Width of the picture shown in the window.
 const PREVIEW_W: usize = 640;
-const USAGE: &str = "Usage: neurosight [--camera N] [--camera-off] [--model PATH] [--motion] [--no-stim] [--log FILE] [--no-window] [--mirror] [--debug]";
+const USAGE: &str = "Usage: neurosight [--camera N] [--camera-off] [--model PATH] [--expression-model PATH] [--motion] [--view auto|near|far] [--no-stim] [--log FILE] [--no-window] [--mirror] [--debug] [--sim HOST:PORT]";
 
 struct Args {
     camera: u32,
     camera_off: bool,
     model: Option<String>,
+    expression_model: Option<String>,
     motion_only: bool,
+    view: ViewChoice,
     stim: bool,
     log: Option<String>,
     window: bool,
     mirror: bool,
     debug: bool,
+    sim: Option<String>,
 }
 
 fn parse_args() -> Args {
@@ -67,12 +78,15 @@ fn parse_args() -> Args {
         camera: 0,
         camera_off: false,
         model: None,
+        expression_model: None,
         motion_only: false,
+        view: ViewChoice::Auto,
         stim: true,
         log: None,
         window: true,
         mirror: false,
         debug: false,
+        sim: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -91,7 +105,25 @@ fn parse_args() -> Args {
                     process::exit(2);
                 }));
             }
+            "--expression-model" => {
+                args.expression_model = Some(it.next().unwrap_or_else(|| {
+                    eprintln!("--expression-model needs a file path");
+                    process::exit(2);
+                }));
+            }
             "--motion" => args.motion_only = true,
+            "--view" => {
+                let value = it.next().unwrap_or_default();
+                args.view = match value.as_str() {
+                    "auto" => ViewChoice::Auto,
+                    "near" => ViewChoice::Near,
+                    "far" => ViewChoice::Far,
+                    other => {
+                        eprintln!("--view needs auto, near or far, got '{}'", other);
+                        process::exit(2);
+                    }
+                };
+            }
             "--no-stim" => args.stim = false,
             "--log" => {
                 args.log = Some(it.next().unwrap_or_else(|| {
@@ -102,6 +134,12 @@ fn parse_args() -> Args {
             "--no-window" => args.window = false,
             "--mirror" => args.mirror = true,
             "--debug" => args.debug = true,
+            "--sim" => {
+                args.sim = Some(it.next().unwrap_or_else(|| {
+                    eprintln!("--sim needs HOST:PORT, for example 127.0.0.1:5005");
+                    process::exit(2);
+                }));
+            }
             "-h" | "--help" => {
                 println!("{}", USAGE);
                 process::exit(0);
@@ -116,104 +154,48 @@ fn parse_args() -> Args {
     args
 }
 
-// ------------------------------------------------------------------- model
-
-fn show(path: &Path) -> String {
-    std::fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .display()
-        .to_string()
-}
-
-/// The project folder (two levels above this crate), so the program finds `models/` even
-/// when it is started from another folder.
-fn project_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// Find the model file. Without `--model`, look in `models/` (in the current folder and in
-/// the project folder) for the usual names, then for any `.onnx` file.
-fn find_model(arg: &Option<String>) -> Result<PathBuf, String> {
-    if let Some(given) = arg {
-        let path = PathBuf::from(given);
-        if path.exists() {
-            return Ok(path);
-        }
-        let in_project = project_dir().join(given);
-        if in_project.exists() {
-            return Ok(in_project);
-        }
-        return Err(format!("the file '{}' does not exist", given));
-    }
-
-    let dirs = [PathBuf::from("models"), project_dir().join("models")];
-    let names = ["movenet_lightning.onnx", "model.onnx", "movenet.onnx"];
-    for dir in &dirs {
-        for name in names {
-            let candidate = dir.join(name);
-            if candidate.exists() {
-                return Ok(candidate);
-            }
-        }
-    }
-    for dir in &dirs {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("onnx") {
-                    return Ok(path);
-                }
-            }
-        }
-    }
-    Err(format!(
-        "no pose model (.onnx file) found. Looked in: {} and {}",
-        show(&dirs[0]),
-        show(&dirs[1])
-    ))
-}
-
 // ------------------------------------------------------------------ engine
 
-struct PoseBackend {
-    estimator: PoseEstimator,
-    analyzer: PoseAnalyzer,
+fn expression_name(e: Expression) -> &'static str {
+    match e {
+        Expression::Smile => "smile",
+        Expression::Frown => "frown",
+        Expression::Neutral => "neutral",
+    }
 }
 
-/// The analysis behind the mode buttons. The pose model is loaded the first time it is needed
-/// and then kept, so switching modes back and forth is quick.
+/// Part 1 (Collection) and Part 2 (Analysis) behind the mode buttons. The models are loaded the
+/// first time they are needed and then kept, so switching modes back and forth is quick.
 struct Engine {
-    motion: MotionAnalyzer,
-    pose: Option<PoseBackend>,
+    collector: Collector,
+    analyzer: Analyzer,
     use_pose: bool,
     model_arg: Option<String>,
+    expression_arg: Option<String>,
+    last_view: ViewMode,
+    last_subject: Option<Subject>,
 }
 
 impl Engine {
-    fn new(model_arg: Option<String>) -> Self {
+    fn new(model_arg: Option<String>, expression_arg: Option<String>) -> Self {
         Self {
-            motion: MotionAnalyzer::new(Config::default()),
-            pose: None,
+            collector: Collector::new(ViewConfig::default()),
+            analyzer: Analyzer::new(AnalyzerConfig::default()),
             use_pose: false,
             model_arg,
+            expression_arg,
+            last_view: ViewMode::Far,
+            last_subject: None,
         }
     }
 
-    /// Load the pose model if that has not happened yet. On success returns a description
-    /// (file and input format); on failure the reason.
     fn load_pose(&mut self) -> Result<String, String> {
-        if let Some(p) = &self.pose {
-            return Ok(format!("already loaded (input {})", p.estimator.input_description()));
-        }
-        let path = find_model(&self.model_arg)?;
-        let estimator = PoseEstimator::load(&path, LIGHTNING_INPUT_SIZE)
-            .map_err(|e| format!("the model {} could not be loaded: {}", show(&path), e))?;
-        let description = format!("{} (input {})", show(&path), estimator.input_description());
-        self.pose = Some(PoseBackend {
-            estimator,
-            analyzer: PoseAnalyzer::new(PoseConfig::default()),
-        });
-        Ok(description)
+        self.collector.load_pose(&self.model_arg)
+    }
+
+    /// Try to load the optional face-expression model.
+    fn load_expression(&mut self) -> Result<String, String> {
+        self.collector.load_expression(&self.expression_arg)
     }
 
     fn set_mode(&mut self, mode: ModeChoice) -> Result<(), String> {
@@ -240,87 +222,96 @@ impl Engine {
 
     /// Forget what was seen so far (after a mode change or when the camera comes back).
     fn reset(&mut self) {
-        self.motion = MotionAnalyzer::new(Config::default());
-        if let Some(p) = self.pose.as_mut() {
-            p.analyzer = PoseAnalyzer::new(PoseConfig::default());
-        }
+        self.collector.reset();
+        self.analyzer.reset();
+        self.last_subject = None;
     }
 
-    /// Analyze one camera frame.
+    /// Collect and analyze one camera frame.
     fn analyse(
         &mut self,
         captured: &Captured,
         t: f64,
         last_pose: &mut Option<Pose>,
-    ) -> Result<Option<Event>, String> {
-        if self.use_pose {
-            if let Some(p) = self.pose.as_mut() {
-                let pose = p
-                    .estimator
-                    .estimate(&captured.rgb)
-                    .map_err(|e| e.to_string())?;
-                p.analyzer.set_aspect(captured.aspect);
-                let event = p.analyzer.process(Some(&pose), t);
-                *last_pose = Some(pose);
-                return Ok(event);
-            }
-        }
-        *last_pose = None;
-        Ok(self.motion.process(&captured.gray, t))
+    ) -> Result<Vec<Event>, String> {
+        let obs = self.collector.collect(captured, t, self.use_pose)?;
+        self.last_view = obs.view;
+        self.last_subject = obs.subject;
+        *last_pose = obs.pose.clone();
+        Ok(self.analyzer.process(&obs))
     }
 
     /// One line for the top of the camera picture.
     fn status_line(&self) -> String {
-        match (&self.pose, self.use_pose) {
-            (Some(p), true) => {
-                let d = p.analyzer.debug();
-                if d.person_visible {
-                    format!("POSE MODE   person seen   shoulders: {:.2}", d.shoulder_span)
-                } else {
-                    "POSE MODE   no person seen".to_string()
+        if self.use_pose && self.collector.has_pose() {
+            let lock = if self.collector.forced_view().is_some() { " (locked)" } else { "" };
+            let view = format!("{} VIEW{}", self.last_view.as_str().to_uppercase(), lock);
+            match &self.last_subject {
+                Some(s) => {
+                    let looking = if s.facing { "looking at you" } else { "not looking at you" };
+                    let face = match (self.last_view, self.analyzer.expression()) {
+                        (ViewMode::Near, Some(e)) => format!("  face: {}", expression_name(e)),
+                        _ => String::new(),
+                    };
+                    format!(
+                        "POSE  {}  {:.1} m, {}, {}{}",
+                        view,
+                        s.distance_m,
+                        bearing_phrase(s.bearing_deg),
+                        looking,
+                        face
+                    )
                 }
+                None => format!("POSE  {}  no person seen", view),
             }
-            _ => format!(
+        } else {
+            format!(
                 "MOTION-ONLY MODE   state: {}   motion: {:.1}%",
-                self.motion.state(),
-                self.motion.stats().motion_ratio * 100.0
-            ),
+                self.analyzer.motion_state(),
+                self.analyzer.motion_stats().motion_ratio * 100.0
+            )
         }
     }
 
     /// Numbers for tuning (printed with --debug).
     fn debug_line(&self) -> String {
-        match (&self.pose, self.use_pose) {
-            (Some(p), true) => {
-                let d = p.analyzer.debug();
-                format!(
-                    "    debug: person={} shoulder_width={:.2} hands_raised(L/R)={}/{} wave_changes(L/R)={}/{} head_offset(x/y)={:+.2}/{:+.2} shake_changes={} nod_changes={}",
-                    d.person_visible,
-                    d.shoulder_span,
-                    d.left_raised,
-                    d.right_raised,
-                    d.left_reversals,
-                    d.right_reversals,
-                    d.head_dx,
-                    d.head_dy,
-                    d.shake_reversals,
-                    d.nod_reversals
-                )
-            }
-            _ => {
-                let s = self.motion.stats();
-                let cx = match s.centroid_x {
-                    Some(x) => format!("{:.2}", x),
-                    None => "--".to_string(),
-                };
-                format!(
-                    "    debug: state={} motion={:.1}% center_x={} direction_changes={}",
-                    self.motion.state(),
-                    s.motion_ratio * 100.0,
-                    cx,
-                    s.reversals
-                )
-            }
+        if self.use_pose && self.collector.has_pose() {
+            let d = self.analyzer.pose_debug();
+            let place = match &self.last_subject {
+                Some(s) => format!(
+                    "distance={:.2}m bearing={:+.1}deg facing={}",
+                    s.distance_m, s.bearing_deg, s.facing
+                ),
+                None => "no subject".to_string(),
+            };
+            format!(
+                "    debug: view={} {} person={} shoulder_width={:.2} hands_raised(L/R)={}/{} wave_changes(L/R)={}/{} head_offset(x/y)={:+.2}/{:+.2} shake_changes={} nod_changes={}",
+                self.last_view.as_str(),
+                place,
+                d.person_visible,
+                d.shoulder_span,
+                d.left_raised,
+                d.right_raised,
+                d.left_reversals,
+                d.right_reversals,
+                d.head_dx,
+                d.head_dy,
+                d.shake_reversals,
+                d.nod_reversals
+            )
+        } else {
+            let s = self.analyzer.motion_stats();
+            let cx = match s.centroid_x {
+                Some(x) => format!("{:.2}", x),
+                None => "--".to_string(),
+            };
+            format!(
+                "    debug: state={} motion={:.1}% center_x={} direction_changes={}",
+                self.analyzer.motion_state(),
+                s.motion_ratio * 100.0,
+                cx,
+                s.reversals
+            )
         }
     }
 }
@@ -341,13 +332,15 @@ fn open_camera(index: u32) -> Result<WebcamSource, String> {
 fn main() {
     let args = parse_args();
 
-    // --- analysis and mode
-    let mut engine = Engine::new(args.model.clone());
+    // --- Part 1 + 2: collection and analysis
+    let mut engine = Engine::new(args.model.clone(), args.expression_model.clone());
+    engine.collector.force_view(args.view.forced());
     let mut ui_state = UiState {
         camera_on: false,
         mode: ModeChoice::Motion,
         stim: args.stim,
         mirror: args.mirror,
+        view: args.view,
         message: String::new(),
     };
     if args.motion_only {
@@ -358,12 +351,19 @@ fn main() {
                 engine.use_pose = true;
                 ui_state.mode = ModeChoice::Pose;
                 println!("POSE MODE: model {}", description);
+                match engine.load_expression() {
+                    Ok(path) => println!("FACE MODEL: {} (smile / frown / neutral in near view)", path),
+                    Err(why) => {
+                        println!("No face model, so no smile / frown / neutral: {}", why);
+                        println!("(Everything else works. See models/README.md to add it.)");
+                    }
+                }
             }
             Err(why) => {
                 eprintln!();
                 eprintln!("*** MOTION-ONLY MODE: {}", why);
                 eprintln!("*** In this mode only still / moving / waving can be recognized.");
-                eprintln!("*** Head turns, looking up/down, nodding, shaking and the handshake offer");
+                eprintln!("*** Near / far view, head gestures, expressions, angle and distance");
                 eprintln!("*** need the pose model: see models/README.md.");
                 eprintln!();
                 ui_state.message = format!("Motion-only mode: {}", why);
@@ -407,11 +407,29 @@ fn main() {
         }
     }
 
-    // --- simulated stimulation
+    // --- Part 3: response (simulated stimulation)
     let mut stimulation: Option<Stimulation> = if args.stim {
         Some(Stimulation::new(args.log.as_deref()))
     } else {
         None
+    };
+
+    // --- Link to the FreeCAD simulator (only when --sim is given)
+    let mut bridge: Option<Bridge> = match args.sim.as_deref() {
+        Some(addr) => match Bridge::new(addr) {
+            Ok(b) => {
+                println!("Sending to the FreeCAD simulator at {}.", addr);
+                if !engine.use_pose {
+                    println!("Note: motion-only mode has no angle or distance, so the simulator will stay idle until pose mode is on (press P).");
+                }
+                Some(b)
+            }
+            Err(e) => {
+                eprintln!("{}", e);
+                None
+            }
+        },
+        None => None,
     };
 
     println!(
@@ -423,6 +441,7 @@ fn main() {
     let mut last_pose: Option<Pose> = None;
     let mut last_event_text = String::new();
     let mut last_flash: Option<Flash> = None;
+    let mut printed_view = ViewMode::Far;
     let start = Instant::now();
     let mut last_debug = 0.0_f64;
 
@@ -449,17 +468,44 @@ fn main() {
         }
         let t = start.elapsed().as_secs_f64();
 
-        // 2. Analysis.
+        // 2. Collection + Analysis.
         if let Some(c) = captured.as_ref() {
             match engine.analyse(c, t, &mut last_pose) {
-                Ok(Some(event)) => {
-                    println!("[{:7.2}s] {}", t, event.to_text());
-                    last_event_text = format!("[{:.1}s] {}", t, event.to_text());
-                    if let Some(stimulation) = stimulation.as_mut() {
-                        stimulation.on_event(&event, t);
+                Ok(events) => {
+                    if engine.use_pose && engine.last_view != printed_view {
+                        printed_view = engine.last_view;
+                        println!(
+                            "[{:7.2}s] View: {} ({}).",
+                            t,
+                            printed_view.as_str().to_uppercase(),
+                            match printed_view {
+                                ViewMode::Near => "head gestures and face expressions are checked",
+                                ViewMode::Far => "only people looking at you; angle and distance",
+                            }
+                        );
+                    }
+                    if let Some(problem) = engine.collector.take_expression_problem() {
+                        eprintln!("{}", problem);
+                        ui_state.message = problem;
+                    }
+                    for event in events {
+                        println!("[{:7.2}s] {}", t, event.to_text());
+                        last_event_text = format!("[{:.1}s] {}", t, event.to_text());
+                        // 3. Response.
+                        if let Some(stimulation) = stimulation.as_mut() {
+                            stimulation.on_event(&event, t);
+                        }
+                        // Link to the FreeCAD simulator (nods and shakes are held a moment).
+                        if let Some(b) = bridge.as_mut() {
+                            b.on_event(event.action, t);
+                        }
+                    }
+                    if let Some(b) = bridge.as_mut() {
+                        // Pose mode only: motion-only mode has no subject, so "not seen" is sent.
+                        let subject = if engine.use_pose { engine.last_subject.as_ref() } else { None };
+                        b.send(t, subject, engine.last_view, engine.analyzer.expression());
                     }
                 }
-                Ok(None) => {}
                 Err(e) => {
                     // The pose model failed on a frame: fall back to motion-only mode.
                     let message = format!("Pose model problem: {}. Switched to motion-only mode.", e);
@@ -476,7 +522,7 @@ fn main() {
             }
         }
 
-        // 3. Simulated stimulation (keeps playing even while the camera is off).
+        // 3. Response: simulated stimulation (keeps playing even while the camera is off).
         if let Some(stimulation) = stimulation.as_mut() {
             if let Some(flash) = stimulation.tick(t) {
                 last_flash = Some(Flash {
@@ -559,6 +605,11 @@ fn main() {
                         ui_state.message = format!("Now in {}.", mode.name());
                         last_pose = None;
                         println!("Now in {}.", mode.name());
+                        if mode == ModeChoice::Pose && !engine.collector.has_expression() {
+                            if let Err(why) = engine.load_expression() {
+                                println!("No face model: {}", why);
+                            }
+                        }
                     }
                     Err(why) => {
                         let message = format!("Could not switch to {}: {}", mode.name(), why);
@@ -567,6 +618,12 @@ fn main() {
                         ui_state.message = message;
                     }
                 },
+                UiAction::CycleView => {
+                    ui_state.view = ui_state.view.next();
+                    engine.collector.force_view(ui_state.view.forced());
+                    ui_state.message = format!("View: {}.", ui_state.view.name());
+                    println!("View: {}.", ui_state.view.name());
+                }
                 UiAction::ToggleStim => {
                     if stimulation.is_some() {
                         stimulation = None;

@@ -40,6 +40,41 @@ impl ModeChoice {
     }
 }
 
+/// Which view the user wants. `Auto` lets Collection choose from the person's distance; `Near`
+/// and `Far` lock the view (handy for testing without walking back and forth).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewChoice {
+    Auto,
+    Near,
+    Far,
+}
+
+impl ViewChoice {
+    pub fn next(self) -> ViewChoice {
+        match self {
+            ViewChoice::Auto => ViewChoice::Near,
+            ViewChoice::Near => ViewChoice::Far,
+            ViewChoice::Far => ViewChoice::Auto,
+        }
+    }
+
+    pub fn forced(self) -> Option<neurosight_common::ViewMode> {
+        match self {
+            ViewChoice::Auto => None,
+            ViewChoice::Near => Some(neurosight_common::ViewMode::Near),
+            ViewChoice::Far => Some(neurosight_common::ViewMode::Far),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ViewChoice::Auto => "auto",
+            ViewChoice::Near => "locked to near",
+            ViewChoice::Far => "locked to far",
+        }
+    }
+}
+
 /// Something the user asked for with a click or a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiAction {
@@ -47,6 +82,7 @@ pub enum UiAction {
     SetMode(ModeChoice),
     ToggleStim,
     ToggleMirror,
+    CycleView,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,14 +92,16 @@ pub enum ButtonId {
     ModeMotion,
     Stim,
     Mirror,
+    View,
 }
 
-pub const ALL_BUTTONS: [ButtonId; 5] = [
+pub const ALL_BUTTONS: [ButtonId; 6] = [
     ButtonId::Camera,
     ButtonId::ModePose,
     ButtonId::ModeMotion,
     ButtonId::Stim,
     ButtonId::Mirror,
+    ButtonId::View,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +126,7 @@ impl ButtonId {
             ButtonId::ModeMotion => UiAction::SetMode(ModeChoice::Motion),
             ButtonId::Stim => UiAction::ToggleStim,
             ButtonId::Mirror => UiAction::ToggleMirror,
+            ButtonId::View => UiAction::CycleView,
         }
     }
 
@@ -101,6 +140,7 @@ impl ButtonId {
             ButtonId::ModeMotion => 162,
             ButtonId::Stim => 222,
             ButtonId::Mirror => 266,
+            ButtonId::View => 310,
         };
         Rect { x, y, w, h }
     }
@@ -118,6 +158,8 @@ pub struct UiState {
     pub mode: ModeChoice,
     pub stim: bool,
     pub mirror: bool,
+    /// Near / far view: automatic or locked.
+    pub view: ViewChoice,
     /// A short note for the user (why something failed, what just changed).
     pub message: String,
 }
@@ -148,6 +190,11 @@ impl UiState {
                     "Mirror OFF"
                 }
             }
+            ButtonId::View => match self.view {
+                ViewChoice::Auto => "View AUTO",
+                ViewChoice::Near => "View NEAR",
+                ViewChoice::Far => "View FAR",
+            },
         }
     }
 
@@ -189,6 +236,13 @@ impl UiState {
                     BUTTON
                 }
             }
+            ButtonId::View => {
+                if self.view == ViewChoice::Auto {
+                    BUTTON
+                } else {
+                    BLUE
+                }
+            }
         }
     }
 }
@@ -221,19 +275,19 @@ pub fn draw_panel(canvas: &mut Canvas, ui: &UiState, hover: Option<ButtonId>) {
 
     // A note for the user (wrapped to the panel width, at most six lines).
     let mut lines = wrap_text(&ui.message, 24);
-    if lines.len() > 6 {
-        lines.truncate(6);
+    if lines.len() > 5 {
+        lines.truncate(5);
         if let Some(last) = lines.last_mut() {
             let keep: String = last.chars().take(21).collect();
             *last = format!("{}...", keep);
         }
     }
     for (i, line) in lines.iter().enumerate() {
-        canvas.text(x0 + 10, 318 + i as i32 * 11, line, NOTE, 1);
+        canvas.text(x0 + 10, 356 + i as i32 * 11, line, NOTE, 1);
     }
 
     // Key hints at the bottom.
-    let hints = ["Keys: C camera", "P pose   M motion", "S stim   R mirror", "Esc quit"];
+    let hints = ["Keys: C camera", "P pose   M motion", "S stim   R mirror", "V view   Esc quit"];
     let top = canvas.height as i32 - hints.len() as i32 * 11 - 8;
     for (i, hint) in hints.iter().enumerate() {
         canvas.text(x0 + 10, top + i as i32 * 11, hint, GRAY, 1);
@@ -258,6 +312,7 @@ mod tests {
             mode: ModeChoice::Pose,
             stim: true,
             mirror: false,
+            view: ViewChoice::Auto,
             message: String::new(),
         }
     }
@@ -304,6 +359,16 @@ mod tests {
         );
         assert_eq!(ButtonId::Stim.action(), UiAction::ToggleStim);
         assert_eq!(ButtonId::Mirror.action(), UiAction::ToggleMirror);
+        assert_eq!(ButtonId::View.action(), UiAction::CycleView);
+    }
+
+    #[test]
+    fn view_choice_cycles_auto_near_far() {
+        assert_eq!(ViewChoice::Auto.next(), ViewChoice::Near);
+        assert_eq!(ViewChoice::Near.next(), ViewChoice::Far);
+        assert_eq!(ViewChoice::Far.next(), ViewChoice::Auto);
+        assert_eq!(ViewChoice::Auto.forced(), None);
+        assert_eq!(ViewChoice::Near.forced(), Some(neurosight_common::ViewMode::Near));
     }
 
     #[test]
@@ -380,15 +445,15 @@ mod tests {
     }
 
     #[test]
-    fn long_messages_are_cut_to_six_lines() {
+    fn long_messages_are_cut_to_five_lines() {
         let mut c = Canvas::new(WINDOW_W, WINDOW_H);
         let mut s = state();
         s.message = "word ".repeat(100);
         draw_panel(&mut c, &s, None); // must not panic or draw outside the canvas
-        // Nothing of the note is drawn below its six-line area (y 318 + 6 * 11 = 384).
+        // Nothing of the note is drawn below its five-line area (y 356 + 5 * 11 = 411).
         let x_range = VIDEO_W as i32 + 2..WINDOW_W as i32;
         let hints_top = WINDOW_H as i32 - 4 * 11 - 8;
-        for y in 386..hints_top - 1 {
+        for y in 412..hints_top - 1 {
             for x in x_range.clone() {
                 assert_eq!(c.get(x, y), Some(PANEL_BG), "pixel {},{}", x, y);
             }

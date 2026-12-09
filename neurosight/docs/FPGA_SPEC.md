@@ -1,7 +1,7 @@
 # NeuroSight-FPGA interface specification (v1 proposal)
 
-Everything here is implemented and tested in `crates/tactile-link`; the RTL must match it.
-Vectors for the testbenches: `cargo run -p neurosight-tactile-link --bin export-vectors -- fpga/vectors`.
+Everything here is implemented and tested in `crates/response` (module `tactile`); the RTL must match it.
+Vectors for the testbenches: `cargo run -p neurosight-response --bin export-vectors -- fpga/vectors`.
 
 ## 1. Events
 
@@ -15,8 +15,13 @@ Vectors for the testbenches: `cargo run -p neurosight-tactile-link --bin export-
 | 6 | ShakingHead | shaking_head |
 | 7 | LookedLeft | looked_left |
 | 8 | LookedRight | looked_right |
+| 9 | Smiling | smiling |
+| 10 | Frowning | frowning |
+| 11 | NeutralFace | neutral_face |
+| 12 | Located | located |
 
-Id 0 and ids above 8 are invalid. To change the set, edit `EVENTS` in `wire.rs` and re-export.
+Ids 9 to 12 were added with the near / far view (smile, frown and neutral are near view only;
+`located` is the far-view "where is the person" event). Id 0 and ids above 12 are invalid. To change the set, edit `EVENTS` in `wire.rs` and re-export.
 For the volunteer test the first five (waving, reaching out, nodding, shaking head, appeared) are enough.
 
 ## 2. UART packet (PC -> FPGA), 6 bytes
@@ -24,7 +29,7 @@ For the volunteer test the first five (waving, reaching out, nodding, shaking he
 | byte | field | values |
 |---|---|---|
 | 0 | start | `0xA5` |
-| 1 | action id | 1..=8 |
+| 1 | action id | 1..=12 |
 | 2 | zone | 0 left, 1 center, 2 right |
 | 3 | distance | 0 near, 1 medium, 2 far |
 | 4 | confidence | 0..=100 |
@@ -42,7 +47,7 @@ needed and add a vector for it.)
 
 ## 3. Pattern ROM
 
-Key = (action, zone, distance); confidence does not select a pattern. 8 x 3 x 3 = 72 keys,
+Key = (action, zone, distance); confidence does not select a pattern. 12 x 3 x 3 = 108 keys,
 9 words per key. Word address = `(((id - 1) * 3 + zone) * 3 + distance) * 9 + word`.
 
 * word 0: bits 31:16 duration in ms (offset of the last pulse), bits 7:0 pulse count (1..=8)
@@ -55,7 +60,7 @@ Image: `pattern_rom.hex` (`$readmemh`, 648 words).
 
 ## 4. Safety scheduler (integer milliseconds)
 
-Model: `MsScheduler` in `sched.rs`, mirroring `neurosight_encoder::Scheduler`.
+Model: `MsScheduler` in `sched.rs`, mirroring `encoder::Scheduler` in `crates/response`.
 Limits from `SafetyLimits::default()`: 8 pulses per pattern, 100 ms between pulses, rest 2000 ms after
 a pattern ends, 12 patterns per minute, queue of 3, entries older than 2000 ms dropped.
 
@@ -69,6 +74,13 @@ a pattern ends, 12 patterns per minute, queue of 3, entries older than 2000 ms d
 * In a run, a push at millisecond t is applied before the poll at t.
 
 Scenarios and expected starts: `scheduler_vectors.json`.
+
+## 4b. Near / far view and the packet
+
+The PC decides the view (see README, Part 1 Collection). The packet does not carry it. In the far
+view the distance byte holds the bucket from the estimated metres (near under 1.5 m, medium up to
+3.5 m, far above) and the zone byte the left / center / right third of the image. The exact angle
+and metres stay on the PC for now; a later packet version could add them.
 
 ## 5. Not covered yet
 

@@ -183,6 +183,108 @@ impl Pose {
     }
 }
 
+// ------------------------------------------------------- view mode (near / far)
+
+/// Which of the two viewing modes the Collection stage is in.
+///
+/// * `Near`: a person is close. Everything that needs a clear view of the person is on:
+///   head gestures (nodding, shaking, looking around), the handshake offer and the face
+///   expression (smile / frown / neutral).
+/// * `Far`: nobody is close. Only people who are looking at the user count. What is reported
+///   is where they are (angle from the camera axis) and how far away, plus waving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    Near,
+    Far,
+}
+
+impl ViewMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ViewMode::Near => "near",
+            ViewMode::Far => "far",
+        }
+    }
+}
+
+impl Default for ViewMode {
+    fn default() -> Self {
+        ViewMode::Far
+    }
+}
+
+// ------------------------------------------------------------ face expression
+
+/// The three expressions NeuroSight tells apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Expression {
+    Smile,
+    Frown,
+    Neutral,
+}
+
+/// How strongly the face looks like each expression, 0.0 to 1.0 each (one frame, near mode).
+/// The three numbers do not have to add up to 1: the rest is "something else" (surprise, fear ...).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ExpressionReading {
+    pub smile: f32,
+    pub frown: f32,
+    pub neutral: f32,
+}
+
+// ------------------------------------------- what Collection hands to Analysis
+
+/// The one person the camera is following, measured from the body pose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Subject {
+    /// Middle of the shoulders in the image, 0.0 (left) to 1.0 (right).
+    pub mid_x: f32,
+    /// Middle of the shoulders in the image, 0.0 (top) to 1.0 (bottom).
+    pub mid_y: f32,
+    /// Shoulder width as a fraction of the image width.
+    pub span: f32,
+    /// True if the person is looking toward the camera (face visible and roughly frontal).
+    pub facing: bool,
+    /// Angle from the camera axis in degrees. Negative = left of the image, positive = right.
+    pub bearing_deg: f32,
+    /// Estimated distance in metres (from the shoulder width; rough, about +-25%).
+    pub distance_m: f32,
+}
+
+/// Everything Collection measured in one camera frame. This is the only thing Analysis reads.
+#[derive(Clone, Debug)]
+pub struct Observation {
+    /// Seconds since the program started.
+    pub time_s: f64,
+    /// Width divided by height of the camera image.
+    pub aspect: f32,
+    /// The mode Collection is in (it decides which measurements below are filled in).
+    pub view: ViewMode,
+    /// Body pose. `None` in motion-only mode (no pose model).
+    pub pose: Option<Pose>,
+    /// The person being followed, if the pose shows shoulders.
+    pub subject: Option<Subject>,
+    /// Face expression. Only measured in near mode, and only if the expression model is loaded.
+    pub expression: Option<ExpressionReading>,
+    /// Small grayscale picture, for motion-only mode.
+    pub gray: GrayFrame,
+}
+
+impl Observation {
+    /// An observation with nothing measured yet (a starting point for tests and for motion-only mode).
+    pub fn bare(time_s: f64, aspect: f32, gray: GrayFrame) -> Self {
+        Self {
+            time_s,
+            aspect,
+            view: ViewMode::Far,
+            pose: None,
+            subject: None,
+            expression: None,
+            gray,
+        }
+    }
+}
+
 // ---------------------------------------------------------------- events
 
 /// Horizontal region of the camera image.
@@ -237,10 +339,13 @@ pub enum Action {
     // Motion-only mode
     Still,
     Moving,
-    // Pose mode
+    // Pose mode, both views
     Appeared,
     Present,
     Left,
+    /// Far view: a person looking at the user changed place (angle or distance).
+    Located,
+    // Pose mode, near view only
     ReachingOut,
     LookedLeft,
     LookedRight,
@@ -248,7 +353,10 @@ pub enum Action {
     LookedDown,
     Nodding,
     ShakingHead,
-    // Both modes
+    Smiling,
+    Frowning,
+    NeutralFace,
+    // Both modes, both views
     Waving,
 }
 
@@ -260,6 +368,7 @@ impl fmt::Display for Action {
             Action::Appeared => "appeared",
             Action::Present => "present",
             Action::Left => "left",
+            Action::Located => "located",
             Action::ReachingOut => "reaching out",
             Action::LookedLeft => "looked left",
             Action::LookedRight => "looked right",
@@ -267,14 +376,17 @@ impl fmt::Display for Action {
             Action::LookedDown => "looked down",
             Action::Nodding => "nodding",
             Action::ShakingHead => "shaking head",
+            Action::Smiling => "smiling",
+            Action::Frowning => "frowning",
+            Action::NeutralFace => "neutral face",
             Action::Waving => "waving",
         };
         write!(f, "{}", s)
     }
 }
 
-/// A change in what is happening, ready to be turned into text (and later,
-/// into a stimulation pattern).
+/// A change in what is happening, ready to be turned into text and into a response
+/// (a stimulation pattern, later a vibration pattern).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
     /// Seconds since the program started.
@@ -282,25 +394,54 @@ pub struct Event {
     pub action: Action,
     /// Where in the image it happens (None when there is nobody / nothing).
     pub zone: Option<Zone>,
-    /// Rough distance (pose mode only).
+    /// Rough distance bucket (pose mode only).
     pub distance: Option<Distance>,
     /// True if the person seems to face the camera (pose mode only).
     pub facing_camera: bool,
     /// 0.0 to 1.0.
     pub confidence: f32,
+    /// Angle from the camera axis in degrees (negative = left of the image). Pose mode only.
+    pub bearing_deg: Option<f32>,
+    /// Estimated distance in metres. Pose mode only.
+    pub distance_m: Option<f32>,
+    /// The view mode that was active when the event happened.
+    pub view: ViewMode,
+}
+
+/// "straight ahead", "20 degrees to the left", ...
+pub fn bearing_phrase(bearing_deg: f32) -> String {
+    if bearing_deg.abs() < 5.0 {
+        "straight ahead".to_string()
+    } else if bearing_deg < 0.0 {
+        format!("{:.0} degrees to the left", -bearing_deg)
+    } else {
+        format!("{:.0} degrees to the right", bearing_deg)
+    }
 }
 
 impl Event {
+    /// " on the left of the image", or, in far view, " 20 degrees to the left".
+    fn place_text(&self) -> String {
+        match (self.view, self.bearing_deg, self.zone) {
+            (ViewMode::Far, Some(b), _) => format!(" {}", bearing_phrase(b)),
+            (_, _, Some(z)) => format!(" on the {} of the image", z.as_str()),
+            _ => String::new(),
+        }
+    }
+
+    /// ", about 2.4 m away" when the distance in metres is known, else the rough bucket.
+    fn dist_text(&self) -> String {
+        match (self.distance_m, self.distance) {
+            (Some(m), _) => format!(", about {:.1} m away", m),
+            (None, Some(d)) => format!(", {}", d.as_str()),
+            _ => String::new(),
+        }
+    }
+
     /// Plain-English description of the event.
     pub fn to_text(&self) -> String {
-        let place = match self.zone {
-            Some(z) => format!(" on the {} of the image", z.as_str()),
-            None => String::new(),
-        };
-        let dist = match self.distance {
-            Some(d) => format!(", {}", d.as_str()),
-            None => String::new(),
-        };
+        let place = self.place_text();
+        let dist = self.dist_text();
         let pct = (self.confidence * 100.0).round() as i32;
         match self.action {
             Action::Still => "Nothing is moving.".to_string(),
@@ -310,6 +451,14 @@ impl Event {
             Action::Appeared => format!("Someone appeared{}{}.", place, dist),
             Action::Present => format!("Someone is in view{}{}.", place, dist),
             Action::Left => "The person left.".to_string(),
+            Action::Located => match self.bearing_deg {
+                Some(b) => format!(
+                    "Someone looking at you is {}{}.",
+                    bearing_phrase(b),
+                    dist
+                ),
+                None => format!("Someone looking at you is in view{}{}.", place, dist),
+            },
             Action::ReachingOut => format!(
                 "Someone is reaching out a hand (handshake offer){}{}.",
                 place, dist
@@ -324,6 +473,9 @@ impl Event {
             Action::LookedDown => "Someone is looking down.".to_string(),
             Action::Nodding => "Someone is nodding (yes).".to_string(),
             Action::ShakingHead => "Someone is shaking their head (no).".to_string(),
+            Action::Smiling => format!("Someone is smiling{}.", dist),
+            Action::Frowning => format!("Someone is frowning{}.", dist),
+            Action::NeutralFace => format!("Someone has a neutral expression{}.", dist),
             Action::Waving => {
                 let target = if self.facing_camera { " at you" } else { "" };
                 format!(
@@ -458,6 +610,9 @@ mod tests {
             distance: Some(Distance::Medium),
             facing_camera: true,
             confidence: 0.9,
+            bearing_deg: None,
+            distance_m: None,
+            view: ViewMode::Near,
         };
         let text = e.to_text();
         assert!(text.contains("waving at you"));
@@ -474,6 +629,9 @@ mod tests {
             distance: None,
             facing_camera: true,
             confidence: 0.8,
+            bearing_deg: None,
+            distance_m: None,
+            view: ViewMode::Near,
         };
         assert!(mk(Action::Nodding).to_text().contains("nodding"));
         assert!(mk(Action::ShakingHead).to_text().contains("shaking"));
@@ -525,7 +683,56 @@ mod tests {
             distance: None,
             facing_camera: false,
             confidence: 0.8,
+            bearing_deg: None,
+            distance_m: None,
+            view: ViewMode::Near,
         };
         assert!(!e.to_text().contains("at you"));
+    }
+
+    fn ev(action: Action, view: ViewMode, bearing: Option<f32>, metres: Option<f32>) -> Event {
+        Event {
+            time_s: 0.0,
+            action,
+            zone: Some(Zone::Center),
+            distance: Some(Distance::Medium),
+            facing_camera: true,
+            confidence: 0.9,
+            bearing_deg: bearing,
+            distance_m: metres,
+            view,
+        }
+    }
+
+    #[test]
+    fn far_view_text_gives_angle_and_metres() {
+        let e = ev(Action::Appeared, ViewMode::Far, Some(-20.4), Some(3.24));
+        let text = e.to_text();
+        assert!(text.contains("20 degrees to the left"), "{}", text);
+        assert!(text.contains("3.2 m"), "{}", text);
+        let e = ev(Action::Located, ViewMode::Far, Some(2.0), Some(4.0));
+        assert!(e.to_text().contains("straight ahead"));
+        assert!(e.to_text().contains("looking at you"));
+    }
+
+    #[test]
+    fn near_view_text_keeps_the_image_side() {
+        let e = ev(Action::Appeared, ViewMode::Near, Some(-20.0), None);
+        assert!(e.to_text().contains("center of the image"));
+        assert!(e.to_text().contains("medium"));
+    }
+
+    #[test]
+    fn expression_texts() {
+        let mk = |a| ev(a, ViewMode::Near, None, None);
+        assert!(mk(Action::Smiling).to_text().contains("smiling"));
+        assert!(mk(Action::Frowning).to_text().contains("frowning"));
+        assert!(mk(Action::NeutralFace).to_text().contains("neutral"));
+    }
+
+    #[test]
+    fn default_view_is_far() {
+        assert_eq!(ViewMode::default(), ViewMode::Far);
+        assert_eq!(ViewMode::Near.as_str(), "near");
     }
 }

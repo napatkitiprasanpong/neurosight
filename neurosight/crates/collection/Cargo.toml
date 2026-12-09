@@ -1,0 +1,11 @@
+[package]
+name = "neurosight-collection"
+version.workspace = true
+edition.workspace = true
+description = "Part 1, Collection: camera, body pose, face expression, and the near / far view switch"
+
+[dependencies]
+neurosight-common = { path = "../common" }
+nokhwa = { version = "0.10", features = ["input-native"] }
+# Pinned: the ort 2.0 release candidates change their API between versions.
+ort = "=2.0.0-rc.12"

@@ -1,0 +1,8 @@
+[package]
+name = "neurosight-analysis"
+version.workspace = true
+edition.workspace = true
+description = "Part 2, Analysis: observations in, events out (gestures, expressions, where and how far)"
+
+[dependencies]
+neurosight-common = { path = "../common" }

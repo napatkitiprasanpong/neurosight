@@ -1,0 +1,17 @@
+[package]
+name = "neurosight-response"
+version.workspace = true
+edition.workspace = true
+description = "Part 3, Response: events to stimulation patterns, simulated receiver, FPGA tactile link"
+
+[features]
+# Real serial port sender (off by default so the crate builds with no system libraries).
+serial = ["dep:serialport"]
+
+[dependencies]
+neurosight-common = { path = "../common" }
+serialport = { version = "4", default-features = false, optional = true }
+
+[[bin]]
+name = "export-vectors"
+path = "src/bin/export_vectors.rs"

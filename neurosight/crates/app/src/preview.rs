@@ -357,12 +357,13 @@ pub fn render_window(
 // ------------------------------------------------------------------ window
 
 /// Keys that work like the buttons.
-const KEY_ACTIONS: [(Key, UiAction); 5] = [
+const KEY_ACTIONS: [(Key, UiAction); 6] = [
     (Key::C, UiAction::ToggleCamera),
     (Key::P, UiAction::SetMode(ModeChoice::Pose)),
     (Key::M, UiAction::SetMode(ModeChoice::Motion)),
     (Key::S, UiAction::ToggleStim),
     (Key::R, UiAction::ToggleMirror),
+    (Key::V, UiAction::CycleView),
 ];
 
 pub struct Preview {
@@ -566,6 +567,7 @@ mod tests {
             mode: ModeChoice::Pose,
             stim: true,
             mirror: false,
+            view: crate::ui::ViewChoice::Auto,
             message: String::new(),
         }
     }
