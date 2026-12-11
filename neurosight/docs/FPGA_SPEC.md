@@ -15,13 +15,20 @@ Vectors for the testbenches: `cargo run -p neurosight-response --bin export-vect
 | 6 | ShakingHead | shaking_head |
 | 7 | LookedLeft | looked_left |
 | 8 | LookedRight | looked_right |
-| 9 | Smiling | smiling |
-| 10 | Frowning | frowning |
+| 9 | Happy | happy |
+| 10 | Sad | sad |
 | 11 | NeutralFace | neutral_face |
 | 12 | Located | located |
+| 13 | Angry | angry |
+| 14 | Afraid | afraid |
+| 15 | Surprised | surprised |
+| 16 | Disgusted | disgusted |
+| 17 | Contemptuous | contemptuous |
 
-Ids 9 to 12 were added with the near / far view (smile, frown and neutral are near view only;
-`located` is the far-view "where is the person" event). Id 0 and ids above 12 are invalid. To change the set, edit `EVENTS` in `wire.rs` and re-export.
+Ids 9 to 12 were added with the near / far view (the face events are near view only;
+`located` is the far-view "where is the person" event). Ids 9 and 10 used to be `smiling` and
+`frowning` (same ids, new meaning: happy and sad). Ids 13 to 17 were added for the other five
+emotions of the FER+ model. Id 0 and ids above 17 are invalid. To change the set, edit `EVENTS` in `wire.rs` and re-export.
 For the volunteer test the first five (waving, reaching out, nodding, shaking head, appeared) are enough.
 
 ## 2. UART packet (PC -> FPGA), 6 bytes
@@ -29,7 +36,7 @@ For the volunteer test the first five (waving, reaching out, nodding, shaking he
 | byte | field | values |
 |---|---|---|
 | 0 | start | `0xA5` |
-| 1 | action id | 1..=12 |
+| 1 | action id | 1..=17 |
 | 2 | zone | 0 left, 1 center, 2 right |
 | 3 | distance | 0 near, 1 medium, 2 far |
 | 4 | confidence | 0..=100 |
@@ -47,7 +54,7 @@ needed and add a vector for it.)
 
 ## 3. Pattern ROM
 
-Key = (action, zone, distance); confidence does not select a pattern. 12 x 3 x 3 = 108 keys,
+Key = (action, zone, distance); confidence does not select a pattern. 17 x 3 x 3 = 153 keys,
 9 words per key. Word address = `(((id - 1) * 3 + zone) * 3 + distance) * 9 + word`.
 
 * word 0: bits 31:16 duration in ms (offset of the last pulse), bits 7:0 pulse count (1..=8)
@@ -56,7 +63,27 @@ Key = (action, zone, distance); confidence does not select a pattern. 12 x 3 x 3
 Motor index = `row * 5 + col` of the **visual-field cell** (col 0 = wearer's left, row 0 = top).
 The encoder's coil coordinates are mirrored for the TMS simulation, so they are converted back with
 `retinotopy::phosphene_for_coil`. Duty = `round(intensity / 1.5 * 255)`; the RTL only reads the ROM.
-Image: `pattern_rom.hex` (`$readmemh`, 648 words).
+Image: `pattern_rom.hex` (`$readmemh`, 1377 words).
+
+### 3b. Face signals (events 9 to 17)
+
+Drawn on the 5 x 5 visual field (col 0 = wearer's left, row 0 = top), centred on the face. All of
+them reach column 0 or 4 on rows 0 to 2, which no head or arm event does. Offsets in ms, strengths
+relative (1.5 = maximum, duty 255).
+
+| event | shape | cells (col,row) in order | rhythm and strength |
+|---|---|---|---|
+| happy | "U" smile | (0,1) (1,2) (2,2) (3,2) (4,1) | 150 ms apart, 1.2 |
+| sad | upside-down "U" | (0,2) (1,1) (2,1) (3,1) (4,2) | 250 ms apart, fading 1.20 to 0.60 |
+| angry | "V" brows, then two stabs | (0,0) (1,1) (2,2) (3,1) (4,0) (2,2) (2,2) | 100 ms apart, then 600 and 700, all 1.5 |
+| afraid | trembling | (0,1) (4,1) alternating, 8 pulses | 100 ms apart, rising 0.90 to 1.25 |
+| surprised | raised brows | top row (2,0) (1,0) (3,0) (0,0) (4,0) | 100 ms apart, 1.5 then 1.3 and 1.1 |
+| disgusted | queasy zigzag, out and back | (0,2) (1,1) (2,2) (3,1) (4,2) (3,1) (2,2) (1,1) | 150 ms apart, 1.1 |
+| contempt | one-sided smirk (right half) | (2,2) (3,2) (4,1) (4,1) | 0, 200, 400, 800 ms; 1.10 1.10 1.20 0.80 |
+| neutral | flat line | (0,1) (1,1) (2,1) (3,1) (4,1) | 150 ms apart, 1.0 |
+
+All of them obey the limits in section 4 (at most 8 pulses, 100 ms apart, strength at most 1.5).
+The table is the design; `encoder.rs` is the source of truth and the ROM image is generated from it.
 
 ## 4. Safety scheduler (integer milliseconds)
 

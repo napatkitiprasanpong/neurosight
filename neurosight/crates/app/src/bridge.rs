@@ -3,6 +3,9 @@
 //!
 //! Packet format (one UDP datagram per camera frame):
 //!   {"t":12.340,"seen":true,"bearing":-12.5,"dist":1.80,"facing":true,"view":"far","gesture":"neutral"}
+//!
+//! `gesture` is one of: neutral, nod, shake, or a face expression: happiness, sadness, anger,
+//! fear, surprise, disgust, contempt. A nod or shake that was just reported wins over the face.
 //!   {"t":12.373,"seen":false,"view":"far","gesture":"neutral"}
 
 use std::net::UdpSocket;
@@ -67,9 +70,8 @@ impl Bridge {
         let gesture = match self.transient {
             Some((g, _)) => g,
             None => match face {
-                Some(Expression::Smile) => "smile",
-                Some(Expression::Frown) => "frown",
-                _ => "neutral",
+                Some(e) => e.as_str(),
+                None => "neutral",
             },
         };
         match subject {
@@ -121,7 +123,7 @@ mod tests {
     #[test]
     fn nobody_seen_packet_is_idle() {
         let mut b = Bridge::new("127.0.0.1:5005").unwrap();
-        let line = b.make_line(1.0, None, ViewMode::Near, Some(Expression::Smile));
+        let line = b.make_line(1.0, None, ViewMode::Near, Some(Expression::Happiness));
         assert!(line.contains("\"seen\":false"));
         assert!(line.contains("\"gesture\":\"neutral\""));
     }
@@ -136,10 +138,31 @@ mod tests {
     }
 
     #[test]
-    fn smile_comes_from_the_face_model() {
+    fn every_expression_is_sent_under_its_own_name() {
         let mut b = Bridge::new("127.0.0.1:5005").unwrap();
         let s = subject(0.0, 0.8);
-        let line = b.make_line(1.0, Some(&s), ViewMode::Near, Some(Expression::Smile));
-        assert!(line.contains("\"gesture\":\"smile\""));
+        let want = [
+            (Expression::Happiness, "happiness"),
+            (Expression::Sadness, "sadness"),
+            (Expression::Anger, "anger"),
+            (Expression::Fear, "fear"),
+            (Expression::Surprise, "surprise"),
+            (Expression::Disgust, "disgust"),
+            (Expression::Contempt, "contempt"),
+            (Expression::Neutral, "neutral"),
+        ];
+        for (e, name) in want {
+            let line = b.make_line(1.0, Some(&s), ViewMode::Near, Some(e));
+            assert!(line.contains(&format!("\"gesture\":\"{}\"", name)), "{}", line);
+        }
+    }
+
+    #[test]
+    fn a_fresh_nod_wins_over_the_face() {
+        let mut b = Bridge::new("127.0.0.1:5005").unwrap();
+        let s = subject(0.0, 0.8);
+        b.on_event(Action::Nodding, 5.0);
+        let line = b.make_line(5.2, Some(&s), ViewMode::Near, Some(Expression::Anger));
+        assert!(line.contains("\"gesture\":\"nod\""));
     }
 }

@@ -8,7 +8,7 @@
 //! | appeared / left | yes | yes |
 //! | waving | yes | yes |
 //! | nodding, shaking, looking around, handshake offer | yes | no |
-//! | smile / frown / neutral | yes | no |
+//! | face expression (neutral + 7 emotions) | yes | no |
 //! | where (angle) and how far (metres) | attached to every event | attached to every event, plus a `Located` event when the person moves |
 //!
 //! In far view a person who is not looking at the user is treated as not there at all (no events;
@@ -210,11 +210,7 @@ impl Analyzer {
         // Near view: face expression of the person who is there.
         if view == ViewMode::Near && self.pose.is_present() {
             if let Some((expr, confidence)) = self.face.process(obs.expression.as_ref(), t) {
-                let action = match expr {
-                    Expression::Smile => Action::Smiling,
-                    Expression::Frown => Action::Frowning,
-                    Expression::Neutral => Action::NeutralFace,
-                };
+                let action = expr.action();
                 events.push(self.new_event(t, action, confidence, obs.subject.as_ref(), view));
             }
         } else {
@@ -336,7 +332,7 @@ mod tests {
     }
 
     fn smiling() -> ExpressionReading {
-        ExpressionReading { smile: 0.9, frown: 0.02, neutral: 0.05 }
+        ExpressionReading::peak(Expression::Happiness, 0.9)
     }
 
     #[test]
@@ -432,23 +428,23 @@ mod tests {
             (base_keypoints(), Some(subject(0.0, 1.0, true)), Some(smiling()))
         };
         let near = run(ViewMode::Near, 90, frame);
-        assert_eq!(actions(&near), vec![Action::Appeared, Action::Smiling], "{:?}", near);
+        assert_eq!(actions(&near), vec![Action::Appeared, Action::Happy], "{:?}", near);
         assert_eq!(near[1].view, ViewMode::Near);
         let far = run(ViewMode::Far, 90, frame);
         assert_eq!(actions(&far), vec![Action::Appeared], "{:?}", far);
     }
 
     #[test]
-    fn near_view_reports_smile_then_frown_then_neutral() {
-        let smile = ExpressionReading { smile: 0.9, frown: 0.02, neutral: 0.05 };
-        let frown = ExpressionReading { smile: 0.02, frown: 0.9, neutral: 0.05 };
-        let neutral = ExpressionReading { smile: 0.03, frown: 0.03, neutral: 0.9 };
+    fn near_view_reports_happy_then_sad_then_neutral() {
+        let happy = ExpressionReading::peak(Expression::Happiness, 0.9);
+        let sad = ExpressionReading::peak(Expression::Sadness, 0.9);
+        let neutral = ExpressionReading::peak(Expression::Neutral, 0.9);
         let events = run(ViewMode::Near, 240, |i| {
             let r = match i / 60 {
-                0 => smile,
-                1 => frown,
+                0 => happy,
+                1 => sad,
                 2 => neutral,
-                _ => smile,
+                _ => happy,
             };
             (base_keypoints(), Some(subject(0.0, 1.0, true)), Some(r))
         });
@@ -456,14 +452,38 @@ mod tests {
             actions(&events),
             vec![
                 Action::Appeared,
-                Action::Smiling,
-                Action::Frowning,
+                Action::Happy,
+                Action::Sad,
                 Action::NeutralFace,
-                Action::Smiling
+                Action::Happy
             ],
             "{:?}",
             events
         );
+    }
+
+    #[test]
+    fn near_view_reports_all_seven_emotions_as_their_own_event() {
+        let order = [
+            (Expression::Happiness, Action::Happy),
+            (Expression::Sadness, Action::Sad),
+            (Expression::Anger, Action::Angry),
+            (Expression::Fear, Action::Afraid),
+            (Expression::Surprise, Action::Surprised),
+            (Expression::Disgust, Action::Disgusted),
+            (Expression::Contempt, Action::Contemptuous),
+        ];
+        let events = run(ViewMode::Near, 60 * order.len(), |i| {
+            let (e, _) = order[i / 60];
+            (
+                base_keypoints(),
+                Some(subject(0.0, 1.0, true)),
+                Some(ExpressionReading::peak(e, 0.85)),
+            )
+        });
+        let mut want = vec![Action::Appeared];
+        want.extend(order.iter().map(|(_, a)| *a));
+        assert_eq!(actions(&events), want, "{:?}", events);
     }
 
     #[test]

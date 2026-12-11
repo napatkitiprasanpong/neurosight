@@ -31,7 +31,7 @@ opset, add `--opset 13`.
 To use MoveNet Thunder (256x256, slower, more accurate) the input size constant in
 `crates/perception` and the app must be changed to 256.
 
-## Face expression model (optional, for smile / frown / neutral)
+## Face expression model (optional, for neutral + 7 emotions)
 
 Near view can read the face expression with **FER+** (Emotion FER+, ONNX Model Zoo, MIT licence).
 Without this file everything else still works; the program prints that expressions are off.
@@ -48,8 +48,12 @@ models/emotion_ferplus.onnx
 
 - Input: `[1, 1, 64, 64]` float32, a grayscale face crop, values 0-255.
 - Output: `[1, 8]` scores for neutral, happiness, surprise, sadness, anger, disgust, fear, contempt.
-- NeuroSight maps happiness to **smile**; sadness + anger + disgust to **frown**; neutral to **neutral**.
-  Surprise, fear and contempt are ignored.
+- NeuroSight reports all eight classes separately: **neutral, happiness, surprise, sadness, anger,
+  disgust, fear, contempt**. Each emotion has its own vibration signal (see `docs/FPGA_SPEC.md` and
+  `crates/response/src/encoder.rs`). Nothing is merged or ignored any more.
+- FER+ is weakest on contempt, disgust and fear (they are rare in its training data and look
+  alike on a 64 x 64 face). If one of them fires too easily or never fires, tune `enter_score`
+  in `FaceConfig` (`crates/analysis/src/face.rs`, default 0.40).
 
 The pose model search skips files with "emotion", "ferplus" or "expression" in the name, so both
 models can sit in the same folder.

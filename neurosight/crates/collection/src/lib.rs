@@ -10,7 +10,7 @@
 //!
 //! * [`camera`]     - webcam frames.
 //! * [`pose_model`] - body keypoints with MoveNet.
-//! * [`expression`] - smile / frown / neutral from a face crop (near mode only, optional model).
+//! * [`expression`] - neutral and seven emotions from a face crop (near mode only, optional model).
 //! * [`view`]       - angle, distance, "looking at me", and the near / far switch.
 //! * [`models`]     - finding the `.onnx` files.
 //!
@@ -70,7 +70,7 @@ impl Collector {
     }
 
     /// Load the face-expression model if that has not happened yet. Optional: without it, near
-    /// mode still checks head gestures, just not smile / frown / neutral.
+    /// mode still checks head gestures, just not the face expressions.
     pub fn load_expression(&mut self, model_arg: &Option<String>) -> Result<String, String> {
         if self.expression.is_some() {
             return Ok("already loaded".to_string());

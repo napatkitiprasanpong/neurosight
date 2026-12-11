@@ -8,7 +8,7 @@
 //!
 //! ```text
 //!   rows 0-2   head events      (looking up / down, turning, nodding, shaking)
-//!   rows 1-2   face events      (smile, frown, neutral: shapes drawn across all 5 columns)
+//!   rows 0-2   face events      (neutral + 7 emotions: shapes drawn across all 5 columns, see below)
 //!   row  3     arm events       (waving, reaching out a hand)
 //!   row  4     presence events  (appeared, present, left, moving, located)
 //! ```
@@ -141,6 +141,14 @@ fn sequence(cells: &[(u8, u8)], gap_ms: u32, intensity: f32) -> Vec<Pulse> {
         .collect()
 }
 
+/// Pulses given as `(offset_ms, col, row, intensity)`, for patterns whose timing or strength
+/// is part of the meaning (the face expressions).
+fn timed(spec: &[(u32, u8, u8, f32)]) -> Vec<Pulse> {
+    spec.iter()
+        .map(|&(offset_ms, col, row, intensity)| pulse(offset_ms, col, row, intensity))
+        .collect()
+}
+
 /// Turn an event into a pattern. Returns None for events that need no stimulation.
 pub fn encode(event: &Event, limits: &SafetyLimits) -> Option<Pattern> {
     let col = zone_col(event.zone);
@@ -213,17 +221,95 @@ pub fn encode(event: &Event, limits: &SafetyLimits) -> Option<Pattern> {
                 .collect();
             ("shake", sequence(&cells, 200, head_strength))
         }
-        // Face expressions are drawn as the shape of a mouth across all five columns, which
-        // no head or arm event uses (they stay in columns 1-3).
-        Action::Smiling => (
-            "smile",
+        // Face expressions are drawn on the face: mouth, brows and eyes across all five columns.
+        // Head and arm events stay in columns 1-3, so every face pattern reaches column 0 or 4.
+        // Each emotion has its own shape AND its own rhythm / strength, so two of them are never
+        // told apart by place alone:
+        //
+        //   happy      "U" smile, medium pace
+        //   sad        upside-down "U", slow, fading away (a sigh)
+        //   angry      "V" brows, fastest pace, full strength, then two hard stabs in the middle
+        //   afraid     trembling between the two outer columns, rising strength
+        //   surprised  raised brows: top row, from the middle outward, one strong first hit
+        //   disgusted  queasy zigzag, out and back
+        //   contempt   one-sided smirk, right half only, and it lingers
+        Action::Happy => (
+            "happy",
             // a "U": the corners are up, the middle is down
             sequence(&[(0, 1), (1, 2), (2, 2), (3, 2), (4, 1)], 150, head_strength),
         ),
-        Action::Frowning => (
-            "frown",
-            // an upside-down "U": the corners are down, the middle is up
-            sequence(&[(0, 2), (1, 1), (2, 1), (3, 1), (4, 2)], 150, head_strength),
+        Action::Sad => (
+            "sad",
+            // an upside-down "U": the corners are down, the middle is up. Slow, and every
+            // pulse a little weaker than the one before.
+            timed(&[
+                (0, 0, 2, 1.20),
+                (250, 1, 1, 1.05),
+                (500, 2, 1, 0.90),
+                (750, 3, 1, 0.75),
+                (1000, 4, 2, 0.60),
+            ]),
+        ),
+        Action::Angry => (
+            "angry",
+            // brows pulled down in the middle ("V"), as fast as the limits allow and at the
+            // highest strength, then two hard stabs between the brows
+            timed(&[
+                (0, 0, 0, 1.5),
+                (100, 1, 1, 1.5),
+                (200, 2, 2, 1.5),
+                (300, 3, 1, 1.5),
+                (400, 4, 0, 1.5),
+                (600, 2, 2, 1.5),
+                (700, 2, 2, 1.5),
+            ]),
+        ),
+        Action::Afraid => (
+            "afraid",
+            // trembling: the two outer columns alternate at the fastest allowed pace and the
+            // strength creeps up
+            timed(&[
+                (0, 0, 1, 0.90),
+                (100, 4, 1, 0.95),
+                (200, 0, 1, 1.00),
+                (300, 4, 1, 1.05),
+                (400, 0, 1, 1.10),
+                (500, 4, 1, 1.15),
+                (600, 0, 1, 1.20),
+                (700, 4, 1, 1.25),
+            ]),
+        ),
+        Action::Surprised => (
+            "surprised",
+            // eyebrows shoot up: the top row, starting in the middle with the strongest hit
+            // and spreading outward
+            timed(&[
+                (0, 2, 0, 1.5),
+                (100, 1, 0, 1.3),
+                (200, 3, 0, 1.3),
+                (300, 0, 0, 1.1),
+                (400, 4, 0, 1.1),
+            ]),
+        ),
+        Action::Disgusted => (
+            "disgusted",
+            // a queasy zigzag that goes out and comes back
+            sequence(
+                &[(0, 2), (1, 1), (2, 2), (3, 1), (4, 2), (3, 1), (2, 2), (1, 1)],
+                150,
+                1.1,
+            ),
+        ),
+        Action::Contemptuous => (
+            "contempt",
+            // a one-sided smirk: only the right half of the face (columns 2-4), corner up, and
+            // the last pulse stays a moment longer
+            timed(&[
+                (0, 2, 2, 1.10),
+                (200, 3, 2, 1.10),
+                (400, 4, 1, 1.20),
+                (800, 4, 1, 0.80),
+            ]),
         ),
         Action::NeutralFace => (
             "neutral",
@@ -304,11 +390,16 @@ impl Scheduler {
 mod tests {
     use super::*;
 
-    const ALL_ACTIONS: [Action; 16] = [
+    const ALL_ACTIONS: [Action; 21] = [
         Action::Moving,
         Action::Located,
-        Action::Smiling,
-        Action::Frowning,
+        Action::Happy,
+        Action::Sad,
+        Action::Angry,
+        Action::Afraid,
+        Action::Surprised,
+        Action::Disgusted,
+        Action::Contemptuous,
         Action::NeutralFace,
         Action::Appeared,
         Action::Present,
@@ -454,31 +545,129 @@ mod tests {
         assert_eq!(p.pulses[0].coil, p.pulses[2].coil);
     }
 
+    const FACE_ACTIONS: [Action; 8] = [
+        Action::Happy,
+        Action::Sad,
+        Action::Angry,
+        Action::Afraid,
+        Action::Surprised,
+        Action::Disgusted,
+        Action::Contemptuous,
+        Action::NeutralFace,
+    ];
+
+    /// The phosphene cells (col, row) of a face pattern, in order, for a centered, medium event.
+    fn face_cells(a: Action) -> Vec<(u8, u8)> {
+        encode(
+            &event(a, Some(Zone::Center), Some(Distance::Medium)),
+            &SafetyLimits::default(),
+        )
+        .unwrap()
+        .pulses
+        .iter()
+        .map(|p| retinotopy::phosphene_for_coil(p.coil))
+        .collect()
+    }
+
+    fn face_pattern(a: Action) -> Pattern {
+        encode(
+            &event(a, Some(Zone::Center), Some(Distance::Medium)),
+            &SafetyLimits::default(),
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn smile_and_frown_are_mirror_shapes_across_all_columns() {
-        let limits = SafetyLimits::default();
-        let cells = |a: Action| -> Vec<(u8, u8)> {
-            encode(&event(a, Some(Zone::Center), Some(Distance::Medium)), &limits)
-                .unwrap()
-                .pulses
-                .iter()
-                .map(|p| retinotopy::phosphene_for_coil(p.coil))
-                .collect()
-        };
-        let smile = cells(Action::Smiling);
-        let frown = cells(Action::Frowning);
-        let neutral = cells(Action::NeutralFace);
-        assert_eq!(smile.len(), 5);
-        // A smile: corners up (row 1), middle down (row 2). A frown is the reverse.
-        assert_eq!((smile[0].1, smile[2].1), (1, 2));
-        assert_eq!((frown[0].1, frown[2].1), (2, 1));
+    fn happy_and_sad_are_mirror_shapes_across_all_columns() {
+        let happy = face_cells(Action::Happy);
+        let sad = face_cells(Action::Sad);
+        let neutral = face_cells(Action::NeutralFace);
+        assert_eq!(happy.len(), 5);
+        assert_eq!(sad.len(), 5);
+        // Happy: corners up (row 1), middle down (row 2). Sad is the reverse.
+        assert_eq!((happy[0].1, happy[2].1), (1, 2));
+        assert_eq!((sad[0].1, sad[2].1), (2, 1));
         // Neutral is a flat line.
         assert!(neutral.iter().all(|c| c.1 == 1));
         // All three sweep the five columns from left to right.
-        for shape in [&smile, &frown, &neutral] {
+        for shape in [&happy, &sad, &neutral] {
             let cols: Vec<u8> = shape.iter().map(|c| c.0).collect();
             assert_eq!(cols, vec![0, 1, 2, 3, 4]);
         }
+    }
+
+    #[test]
+    fn every_face_pattern_reaches_an_outer_column_and_stays_on_the_face_rows() {
+        // Head events use columns 1-3 and arm / presence events use rows 3-4, so touching
+        // column 0 or 4 on rows 0-2 is what marks a pattern as a face.
+        for a in FACE_ACTIONS {
+            let cells = face_cells(a);
+            assert!(cells.iter().any(|c| c.0 == 0 || c.0 == 4), "{:?}", a);
+            assert!(cells.iter().all(|c| c.1 <= 2), "{:?} leaves the face rows", a);
+        }
+    }
+
+    #[test]
+    fn the_eight_face_patterns_are_all_different_in_place_and_time() {
+        let sig: Vec<(Action, Vec<(u32, u8, u8)>)> = FACE_ACTIONS
+            .iter()
+            .map(|&a| (a, signature(&face_pattern(a))))
+            .collect();
+        for i in 0..sig.len() {
+            for j in (i + 1)..sig.len() {
+                assert_ne!(sig[i].1, sig[j].1, "{:?} and {:?}", sig[i].0, sig[j].0);
+            }
+        }
+    }
+
+    #[test]
+    fn each_emotion_has_its_signature_feature() {
+        // sad: slower than happy, and fading
+        let happy = face_pattern(Action::Happy);
+        let sad = face_pattern(Action::Sad);
+        assert!(sad.duration_ms() > happy.duration_ms());
+        assert!(sad.pulses.windows(2).all(|w| w[1].intensity < w[0].intensity));
+
+        // angry: strongest and fastest, a V (brows) and two stabs in the middle
+        let angry = face_pattern(Action::Angry);
+        assert!(angry.pulses.iter().all(|p| (p.intensity - 1.5).abs() < 1e-6));
+        let cells = face_cells(Action::Angry);
+        assert_eq!(&cells[..5], &[(0, 0), (1, 1), (2, 2), (3, 1), (4, 0)]);
+        assert_eq!(&cells[5..], &[(2, 2), (2, 2)]);
+        assert_eq!(angry.pulses[1].offset_ms - angry.pulses[0].offset_ms, 100);
+
+        // afraid: uses the full 8 pulses, 100 ms apart, alternating the outer columns, rising
+        let afraid = face_pattern(Action::Afraid);
+        assert_eq!(afraid.pulses.len(), 8);
+        let cols: Vec<u8> = face_cells(Action::Afraid).iter().map(|c| c.0).collect();
+        assert_eq!(cols, vec![0, 4, 0, 4, 0, 4, 0, 4]);
+        assert!(afraid.pulses.windows(2).all(|w| w[1].intensity > w[0].intensity));
+        assert!(afraid.pulses.windows(2).all(|w| w[1].offset_ms - w[0].offset_ms == 100));
+
+        // surprised: top row only, starts in the middle with the strongest hit, ends at the edges
+        let surprised = face_pattern(Action::Surprised);
+        let cells = face_cells(Action::Surprised);
+        assert!(cells.iter().all(|c| c.1 == 0));
+        assert_eq!(cells[0], (2, 0));
+        assert!(surprised.pulses[0].intensity >= surprised.pulses[1].intensity);
+        let last_two: Vec<u8> = cells[3..].iter().map(|c| c.0).collect();
+        assert_eq!(last_two, vec![0, 4]);
+
+        // disgusted: zigzag between rows 1 and 2, out and back (8 pulses)
+        let cells = face_cells(Action::Disgusted);
+        assert_eq!(cells.len(), 8);
+        assert!(cells.windows(2).all(|w| w[0].1 != w[1].1));
+
+        // contempt: one-sided, right half only (columns 2-4), the last pulse lingers
+        let contempt = face_pattern(Action::Contemptuous);
+        let cells = face_cells(Action::Contemptuous);
+        assert!(cells.iter().all(|c| c.0 >= 2));
+        assert_eq!(*cells.last().unwrap(), (4, 1));
+        let n = contempt.pulses.len();
+        assert!(
+            contempt.pulses[n - 1].offset_ms - contempt.pulses[n - 2].offset_ms
+                > contempt.pulses[1].offset_ms - contempt.pulses[0].offset_ms
+        );
     }
 
     #[test]

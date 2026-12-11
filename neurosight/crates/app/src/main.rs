@@ -5,7 +5,7 @@
 //!   1. Collection (`neurosight-collection`): camera, body pose, face expression, and the
 //!      near / far view switch. Produces an `Observation` for every frame.
 //!   2. Analysis (`neurosight-analysis`): turns observations into events (waving, nodding,
-//!      shaking, smile, frown, neutral, where a person is and how far).
+//!      shaking, face expression, where a person is and how far).
 //!   3. Response (`neurosight-response`): turns events into stimulation patterns and plays them
 //!      on a SIMULATED receiver (later: the FPGA vibration grid). Nothing is sent to any device.
 //!
@@ -17,7 +17,7 @@
 //!   --camera N               camera number (default 0)
 //!   --camera-off             start with the camera turned off (turn it on in the window)
 //!   --model PATH             MoveNet ONNX model (default: look in the models folder)
-//!   --expression-model PATH  FER+ ONNX model for smile / frown / neutral (default: look in models)
+//!   --expression-model PATH  FER+ ONNX model for neutral + 7 emotions (default: look in models)
 //!   --motion                 start in motion-only mode instead of pose mode
 //!   --view auto|near|far     auto (default) switches by distance; near / far lock the view
 //!   --no-stim                start with the simulated stimulation turned off
@@ -32,7 +32,7 @@
 //! Keys: C camera, P pose, M motion, S stim, R mirror, V view (auto / near / far), Esc quit.
 //!
 //! Near view (a person closer than about 1.5 m): appeared / left, waving, nodding, shaking the
-//! head, looking around, handshake offer, smile / frown / neutral.
+//! head, looking around, handshake offer, face expression (neutral + 7 emotions).
 //! Far view: only people who look at the user count; reports appeared / left, waving, and where
 //! the person is (angle) and how far away.
 //! Motion-only mode (no model) can only report still / moving / waving.
@@ -157,11 +157,7 @@ fn parse_args() -> Args {
 // ------------------------------------------------------------------ engine
 
 fn expression_name(e: Expression) -> &'static str {
-    match e {
-        Expression::Smile => "smile",
-        Expression::Frown => "frown",
-        Expression::Neutral => "neutral",
-    }
+    e.as_str()
 }
 
 /// Part 1 (Collection) and Part 2 (Analysis) behind the mode buttons. The models are loaded the
@@ -352,9 +348,9 @@ fn main() {
                 ui_state.mode = ModeChoice::Pose;
                 println!("POSE MODE: model {}", description);
                 match engine.load_expression() {
-                    Ok(path) => println!("FACE MODEL: {} (smile / frown / neutral in near view)", path),
+                    Ok(path) => println!("FACE MODEL: {} (neutral + 7 emotions in near view)", path),
                     Err(why) => {
-                        println!("No face model, so no smile / frown / neutral: {}", why);
+                        println!("No face model, so no face expressions: {}", why);
                         println!("(Everything else works. See models/README.md to add it.)");
                     }
                 }

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! byte 0  start      0xA5
-//! byte 1  action id  1..=12  (stable ids, see EVENTS; NOT the order of the Rust enum)
+//! byte 1  action id  1..=17  (stable ids, see EVENTS; NOT the order of the Rust enum)
 //! byte 2  zone       0 left, 1 center, 2 right
 //! byte 3  distance   0 near, 1 medium, 2 far   (later replaced by the ToF reading)
 //! byte 4  confidence 0..=100
@@ -18,7 +18,7 @@ pub const PACKET_LEN: usize = 6;
 
 /// The events the tactile output supports, with their stable wire ids.
 /// Change this one table to change the event set (then re-export the vectors).
-pub const EVENTS: [(u8, Action, &str); 12] = [
+pub const EVENTS: [(u8, Action, &str); 17] = [
     (1, Action::Appeared, "appeared"),
     (2, Action::Left, "left"),
     (3, Action::Waving, "waving"),
@@ -27,10 +27,15 @@ pub const EVENTS: [(u8, Action, &str); 12] = [
     (6, Action::ShakingHead, "shaking_head"),
     (7, Action::LookedLeft, "looked_left"),
     (8, Action::LookedRight, "looked_right"),
-    (9, Action::Smiling, "smiling"),
-    (10, Action::Frowning, "frowning"),
+    (9, Action::Happy, "happy"),
+    (10, Action::Sad, "sad"),
     (11, Action::NeutralFace, "neutral_face"),
     (12, Action::Located, "located"),
+    (13, Action::Angry, "angry"),
+    (14, Action::Afraid, "afraid"),
+    (15, Action::Surprised, "surprised"),
+    (16, Action::Disgusted, "disgusted"),
+    (17, Action::Contemptuous, "contemptuous"),
 ];
 
 pub const ZONES: [Zone; 3] = [Zone::Left, Zone::Center, Zone::Right];

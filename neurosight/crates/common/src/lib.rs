@@ -189,7 +189,7 @@ impl Pose {
 ///
 /// * `Near`: a person is close. Everything that needs a clear view of the person is on:
 ///   head gestures (nodding, shaking, looking around), the handshake offer and the face
-///   expression (smile / frown / neutral).
+///   expression (happiness, sadness, anger, fear, surprise, disgust, contempt, neutral).
 /// * `Far`: nobody is close. Only people who are looking at the user count. What is reported
 ///   is where they are (angle from the camera axis) and how far away, plus waving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,21 +215,101 @@ impl Default for ViewMode {
 
 // ------------------------------------------------------------ face expression
 
-/// The three expressions NeuroSight tells apart.
+/// The eight expressions NeuroSight tells apart. They are the eight classes of the FER+ model,
+/// in the model's own output order (neutral, happiness, surprise, sadness, anger, disgust, fear,
+/// contempt), so `index()` is also the position in the model output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Expression {
-    Smile,
-    Frown,
     Neutral,
+    Happiness,
+    Surprise,
+    Sadness,
+    Anger,
+    Disgust,
+    Fear,
+    Contempt,
+}
+
+/// Number of expressions (the length of the FER+ output).
+pub const EXPRESSION_COUNT: usize = 8;
+
+impl Expression {
+    /// All expressions, in FER+ output order.
+    pub const ALL: [Expression; EXPRESSION_COUNT] = [
+        Expression::Neutral,
+        Expression::Happiness,
+        Expression::Surprise,
+        Expression::Sadness,
+        Expression::Anger,
+        Expression::Disgust,
+        Expression::Fear,
+        Expression::Contempt,
+    ];
+
+    /// Position in the FER+ output (and in `ExpressionReading::scores`).
+    pub fn index(self) -> usize {
+        match self {
+            Expression::Neutral => 0,
+            Expression::Happiness => 1,
+            Expression::Surprise => 2,
+            Expression::Sadness => 3,
+            Expression::Anger => 4,
+            Expression::Disgust => 5,
+            Expression::Fear => 6,
+            Expression::Contempt => 7,
+        }
+    }
+
+    /// The name used in the console, in the log and in the FreeCAD link (JSON `gesture`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Expression::Neutral => "neutral",
+            Expression::Happiness => "happiness",
+            Expression::Surprise => "surprise",
+            Expression::Sadness => "sadness",
+            Expression::Anger => "anger",
+            Expression::Disgust => "disgust",
+            Expression::Fear => "fear",
+            Expression::Contempt => "contempt",
+        }
+    }
+
+    /// The event that is reported when this expression becomes the steady one.
+    pub fn action(self) -> Action {
+        match self {
+            Expression::Neutral => Action::NeutralFace,
+            Expression::Happiness => Action::Happy,
+            Expression::Surprise => Action::Surprised,
+            Expression::Sadness => Action::Sad,
+            Expression::Anger => Action::Angry,
+            Expression::Disgust => Action::Disgusted,
+            Expression::Fear => Action::Afraid,
+            Expression::Contempt => Action::Contemptuous,
+        }
+    }
 }
 
 /// How strongly the face looks like each expression, 0.0 to 1.0 each (one frame, near mode).
-/// The three numbers do not have to add up to 1: the rest is "something else" (surprise, fear ...).
+/// `scores[e.index()]` is the score of expression `e`. From the model they are probabilities
+/// and add up to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ExpressionReading {
-    pub smile: f32,
-    pub frown: f32,
-    pub neutral: f32,
+    pub scores: [f32; EXPRESSION_COUNT],
+}
+
+impl ExpressionReading {
+    pub fn get(&self, e: Expression) -> f32 {
+        self.scores[e.index()]
+    }
+
+    /// A reading where `e` has score `p` and the rest is spread evenly over the other seven
+    /// (handy for tests and for the fake sender).
+    pub fn peak(e: Expression, p: f32) -> Self {
+        let rest = (1.0 - p) / (EXPRESSION_COUNT as f32 - 1.0);
+        let mut scores = [rest; EXPRESSION_COUNT];
+        scores[e.index()] = p;
+        Self { scores }
+    }
 }
 
 // ------------------------------------------- what Collection hands to Analysis
@@ -353,8 +433,13 @@ pub enum Action {
     LookedDown,
     Nodding,
     ShakingHead,
-    Smiling,
-    Frowning,
+    Happy,
+    Sad,
+    Angry,
+    Afraid,
+    Surprised,
+    Disgusted,
+    Contemptuous,
     NeutralFace,
     // Both modes, both views
     Waving,
@@ -376,8 +461,13 @@ impl fmt::Display for Action {
             Action::LookedDown => "looked down",
             Action::Nodding => "nodding",
             Action::ShakingHead => "shaking head",
-            Action::Smiling => "smiling",
-            Action::Frowning => "frowning",
+            Action::Happy => "happy",
+            Action::Sad => "sad",
+            Action::Angry => "angry",
+            Action::Afraid => "afraid",
+            Action::Surprised => "surprised",
+            Action::Disgusted => "disgusted",
+            Action::Contemptuous => "contemptuous",
             Action::NeutralFace => "neutral face",
             Action::Waving => "waving",
         };
@@ -473,8 +563,13 @@ impl Event {
             Action::LookedDown => "Someone is looking down.".to_string(),
             Action::Nodding => "Someone is nodding (yes).".to_string(),
             Action::ShakingHead => "Someone is shaking their head (no).".to_string(),
-            Action::Smiling => format!("Someone is smiling{}.", dist),
-            Action::Frowning => format!("Someone is frowning{}.", dist),
+            Action::Happy => format!("Someone looks happy{}.", dist),
+            Action::Sad => format!("Someone looks sad{}.", dist),
+            Action::Angry => format!("Someone looks angry{}.", dist),
+            Action::Afraid => format!("Someone looks afraid{}.", dist),
+            Action::Surprised => format!("Someone looks surprised{}.", dist),
+            Action::Disgusted => format!("Someone looks disgusted{}.", dist),
+            Action::Contemptuous => format!("Someone looks contemptuous{}.", dist),
             Action::NeutralFace => format!("Someone has a neutral expression{}.", dist),
             Action::Waving => {
                 let target = if self.facing_camera { " at you" } else { "" };
@@ -725,9 +820,36 @@ mod tests {
     #[test]
     fn expression_texts() {
         let mk = |a| ev(a, ViewMode::Near, None, None);
-        assert!(mk(Action::Smiling).to_text().contains("smiling"));
-        assert!(mk(Action::Frowning).to_text().contains("frowning"));
+        assert!(mk(Action::Happy).to_text().contains("happy"));
+        assert!(mk(Action::Sad).to_text().contains("sad"));
+        assert!(mk(Action::Angry).to_text().contains("angry"));
+        assert!(mk(Action::Afraid).to_text().contains("afraid"));
+        assert!(mk(Action::Surprised).to_text().contains("surprised"));
+        assert!(mk(Action::Disgusted).to_text().contains("disgusted"));
+        assert!(mk(Action::Contemptuous).to_text().contains("contemptuous"));
         assert!(mk(Action::NeutralFace).to_text().contains("neutral"));
+    }
+
+    #[test]
+    fn expression_indices_follow_the_ferplus_output_order() {
+        for (i, e) in Expression::ALL.iter().enumerate() {
+            assert_eq!(e.index(), i);
+        }
+        let names: Vec<&str> = Expression::ALL.iter().map(|e| e.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["neutral", "happiness", "surprise", "sadness", "anger", "disgust", "fear", "contempt"]
+        );
+    }
+
+    #[test]
+    fn a_peak_reading_adds_up_to_one() {
+        for e in Expression::ALL {
+            let r = ExpressionReading::peak(e, 0.9);
+            assert!((r.get(e) - 0.9).abs() < 1e-6);
+            let sum: f32 = r.scores.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-5);
+        }
     }
 
     #[test]
